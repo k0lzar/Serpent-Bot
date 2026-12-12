@@ -1,17 +1,8 @@
 require('dotenv').config();
 const http = require('http');
-
-// 1. Keep-Alive Web Server for Render + UptimeRobot
-const PORT = process.env.PORT || 3000;
-http.createServer((req, res) => {
-  res.writeHead(200, { 'Content-Type': 'text/plain' });
-  res.end('Bot is online!');
-}).listen(PORT, () => {
-  console.log(`Web server listening on port ${PORT}`);
-});
-
 const {
   Client,
+  Events,
   GatewayIntentBits,
   REST,
   Routes,
@@ -28,6 +19,14 @@ const {
   MessageFlags
 } = require('discord.js');
 
+const PORT = process.env.PORT || 3000;
+http.createServer((req, res) => {
+  res.writeHead(200, { 'Content-Type': 'text/plain' });
+  res.end('Bot is alive!');
+}).listen(PORT, () => {
+  console.log(`Keep-alive server running on port ${PORT}`);
+});
+
 const client = new Client({
   intents: [
     GatewayIntentBits.Guilds,
@@ -35,7 +34,6 @@ const client = new Client({
   ]
 });
 
-// 2. Slash Commands Definition
 const commands = [
   new SlashCommandBuilder()
     .setName('say')
@@ -96,30 +94,29 @@ const commands = [
     .setDefaultMemberPermissions(PermissionFlagsBits.ManageChannels)
 ].map(c => c.toJSON());
 
-// 3. Register Commands on Startup
-client.once('clientReady', async (readyClient) => {
-  const rest = new REST({ version: '10' }).setToken(process.env.TOKEN);
-  await rest.put(
-    Routes.applicationGuildCommands(process.env.CLIENT_ID, process.env.GUILD_ID),
-    { body: commands }
-  );
-  console.log(`Bot online as ${readyClient.user.tag}`);
+client.once(Events.ClientReady, async (readyClient) => {
+  try {
+    const rest = new REST({ version: '10' }).setToken(process.env.TOKEN);
+    await rest.put(
+      Routes.applicationGuildCommands(process.env.CLIENT_ID, process.env.GUILD_ID),
+      { body: commands }
+    );
+    console.log(`Slash commands registered. Bot online as ${readyClient.user.tag}`);
+  } catch (err) {
+    console.error('Failed to register slash commands:', err);
+  }
 });
 
-// 4. Handle Commands, Buttons, and Modals
-client.on('interactionCreate', async (interaction) => {
-  // --- SLASH COMMANDS ---
+client.on(Events.InteractionCreate, async (interaction) => {
   if (interaction.isChatInputCommand()) {
     const cmd = interaction.commandName;
 
-    // /say
     if (cmd === 'say') {
       const text = interaction.options.getString('text');
       await interaction.channel.send(text);
       await interaction.reply({ content: 'Sent anonymously.', flags: MessageFlags.Ephemeral });
     }
 
-    // /dm
     if (cmd === 'dm') {
       const user = interaction.options.getUser('user');
       const message = interaction.options.getString('message');
@@ -128,11 +125,10 @@ client.on('interactionCreate', async (interaction) => {
         await user.send(`**Message from ${interaction.guild.name}:**\n${message}`);
         await interaction.reply({ content: `DM sent to ${user.tag}.`, flags: MessageFlags.Ephemeral });
       } catch {
-        await interaction.reply({ content: `Could not DM ${user.tag} (their DMs are closed).`, flags: MessageFlags.Ephemeral });
+        await interaction.reply({ content: `Could not DM ${user.tag} (their DMs may be closed).`, flags: MessageFlags.Ephemeral });
       }
     }
 
-    // /announce
     if (cmd === 'announce') {
       const channel = interaction.options.getChannel('channel');
       const title = interaction.options.getString('title');
@@ -153,7 +149,6 @@ client.on('interactionCreate', async (interaction) => {
       await interaction.reply({ content: `Announcement posted in ${channel}.`, flags: MessageFlags.Ephemeral });
     }
 
-    // /ban
     if (cmd === 'ban') {
       const target = interaction.options.getUser('user');
       const reason = interaction.options.getString('reason') || 'No reason provided';
@@ -174,11 +169,10 @@ client.on('interactionCreate', async (interaction) => {
       await interaction.reply({ content: `Banned **${target.tag}** ${dmStatus}`, flags: MessageFlags.Ephemeral });
     }
 
-    // /ticket-panel
     if (cmd === 'ticket-panel') {
       const embed = new EmbedBuilder()
         .setTitle('Support Tickets')
-        .setDescription('Click **Open Ticket** below to start a private support channel with staff.')
+        .setDescription('Click **Open Ticket** below to start a private support channel.')
         .setColor('#57F287');
 
       const row = new ActionRowBuilder().addComponents(
@@ -192,11 +186,10 @@ client.on('interactionCreate', async (interaction) => {
       await interaction.reply({ content: 'Ticket panel posted.', flags: MessageFlags.Ephemeral });
     }
 
-    // /embed-panel
     if (cmd === 'embed-panel') {
       const embed = new EmbedBuilder()
         .setTitle('Custom Embed Builder')
-        .setDescription('Click **Build Embed** to customize the title, message, color, image, and footer.')
+        .setDescription('Click **Build Embed** to customize the title, description, color, image, and footer.')
         .setColor('#5865F2');
 
       const row = new ActionRowBuilder().addComponents(
@@ -209,7 +202,6 @@ client.on('interactionCreate', async (interaction) => {
       await interaction.reply({ embeds: [embed], components: [row], flags: MessageFlags.Ephemeral });
     }
 
-    // /make-channel
     if (cmd === 'make-channel') {
       const rawName = interaction.options.getString('name');
       const typeChoice = interaction.options.getString('type') || 'text';
@@ -235,9 +227,7 @@ client.on('interactionCreate', async (interaction) => {
     }
   }
 
-  // --- BUTTONS ---
   if (interaction.isButton()) {
-    // Open Ticket
     if (interaction.customId === 'open_ticket') {
       const cleanName = interaction.user.username.toLowerCase().replace(/[^a-z0-9]/g, '');
       const channelName = `ticket-${cleanName}`;
@@ -272,13 +262,11 @@ client.on('interactionCreate', async (interaction) => {
       await interaction.reply({ content: `Ticket created: ${ticketChannel}`, flags: MessageFlags.Ephemeral });
     }
 
-    // Close Ticket
     if (interaction.customId === 'close_ticket') {
       await interaction.reply({ content: 'Closing ticket in 3 seconds...', flags: MessageFlags.Ephemeral });
       setTimeout(() => interaction.channel.delete().catch(() => {}), 3000);
     }
 
-    // Open Custom Embed Modal
     if (interaction.customId === 'open_embed_modal') {
       const modal = new ModalBuilder()
         .setCustomId('custom_embed_modal')
@@ -327,7 +315,6 @@ client.on('interactionCreate', async (interaction) => {
     }
   }
 
-  // --- MODAL SUBMIT (POSTS EMBED ANONYMOUSLY) ---
   if (interaction.isModalSubmit() && interaction.customId === 'custom_embed_modal') {
     const title = interaction.fields.getTextInputValue('embed_title');
     const description = interaction.fields.getTextInputValue('embed_desc');
@@ -345,9 +332,7 @@ client.on('interactionCreate', async (interaction) => {
     if (imageUrl) {
       try {
         embed.setImage(imageUrl);
-      } catch {
-        // Ignore invalid URL
-      }
+      } catch {}
     }
 
     if (footerText) {
@@ -359,4 +344,18 @@ client.on('interactionCreate', async (interaction) => {
   }
 });
 
-client.login(process.env.TOKEN);
+client.on(Events.Error, (err) => {
+  console.error('Discord client error:', err);
+});
+
+process.on('unhandledRejection', (err) => {
+  console.error('Unhandled promise rejection:', err);
+});
+
+if (!process.env.TOKEN || !process.env.CLIENT_ID || !process.env.GUILD_ID) {
+  console.error('Missing one or more environment variables: TOKEN, CLIENT_ID, GUILD_ID');
+}
+
+client.login(process.env.TOKEN).catch((err) => {
+  console.error('Discord login failed:', err);
+});
