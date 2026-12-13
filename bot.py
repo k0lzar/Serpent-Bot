@@ -7,9 +7,9 @@ import discord
 from discord import app_commands
 
 TOKEN = os.environ.get("TOKEN", "")
+CLIENT_ID = os.environ.get("CLIENT_ID", "")
 GUILD_ID = os.environ.get("GUILD_ID", "")
 PORT = int(os.environ.get("PORT", "10000"))
-SYNC_COMMANDS = os.environ.get("SYNC_COMMANDS", "true").lower() == "true"
 
 intents = discord.Intents.default()
 intents.members = True
@@ -23,15 +23,14 @@ class SerpentBot(discord.Client):
     async def setup_hook(self):
         self.add_view(TicketPanelView())
         self.add_view(CloseTicketView())
-        if SYNC_COMMANDS:
-            if GUILD_ID:
-                guild = discord.Object(id=int(GUILD_ID))
-                self.tree.copy_global_to(guild=guild)
-                await self.tree.sync(guild=guild)
-                print(f"Synced slash commands to guild {GUILD_ID}")
-            else:
-                await self.tree.sync()
-                print("Synced slash commands globally")
+        if GUILD_ID:
+            guild = discord.Object(id=int(GUILD_ID))
+            self.tree.copy_global_to(guild=guild)
+            await self.tree.sync(guild=guild)
+            print(f"Synced slash commands to guild {GUILD_ID}")
+        else:
+            await self.tree.sync()
+            print("Synced slash commands globally")
 
 
 client = SerpentBot()
@@ -48,6 +47,81 @@ async def start_keepalive_server():
     site = web.TCPSite(runner, "0.0.0.0", PORT)
     await site.start()
     print(f"Keep-alive server running on port {PORT}")
+
+
+class CustomEmbedModal(discord.ui.Modal, title="Customize Your Embed"):
+    embed_title = discord.ui.TextInput(
+        label="Title",
+        style=discord.TextStyle.short,
+        required=True,
+        max_length=256,
+    )
+    embed_desc = discord.ui.TextInput(
+        label="Description",
+        style=discord.TextStyle.paragraph,
+        required=True,
+        max_length=4000,
+    )
+    embed_color = discord.ui.TextInput(
+        label="Hex Color (e.g. #5865F2)",
+        style=discord.TextStyle.short,
+        required=False,
+        default="#5865F2",
+        max_length=7,
+    )
+    embed_image = discord.ui.TextInput(
+        label="Image URL (optional)",
+        style=discord.TextStyle.short,
+        required=False,
+    )
+    embed_footer = discord.ui.TextInput(
+        label="Footer Text (optional)",
+        style=discord.TextStyle.short,
+        required=False,
+        max_length=2048,
+    )
+
+    def __init__(self, target_channel: discord.abc.Messageable):
+        super().__init__()
+        self.target_channel = target_channel
+
+    async def on_submit(self, interaction: discord.Interaction):
+        raw_color = (self.embed_color.value or "#5865F2").strip()
+        if re.fullmatch(r"#[0-9A-Fa-f]{6}", raw_color):
+            color = discord.Color(int(raw_color[1:], 16))
+        else:
+            color = discord.Color.blurple()
+
+        embed = discord.Embed(
+            title=self.embed_title.value,
+            description=self.embed_desc.value,
+            color=color,
+        )
+
+        image_url = (self.embed_image.value or "").strip()
+        if image_url.startswith(("https://", "http://")):
+            embed.set_image(url=image_url)
+
+        footer_text = (self.embed_footer.value or "").strip()
+        if footer_text:
+            embed.set_footer(text=footer_text)
+
+        await self.target_channel.send(embed=embed)
+        await interaction.response.send_message(
+            "Custom embed posted anonymously.", ephemeral=True
+        )
+
+
+class EmbedBuilderButtonView(discord.ui.View):
+    def __init__(self, target_channel: discord.abc.Messageable):
+        super().__init__(timeout=300)
+        self.target_channel = target_channel
+
+    @discord.ui.button(label="Build Embed", style=discord.ButtonStyle.success)
+    async def build_embed(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ):
+        await interaction.response.send_modal(CustomEmbedModal(self.target_channel))
 
 
 class CloseTicketView(discord.ui.View):
@@ -159,6 +233,35 @@ async def dm(interaction: discord.Interaction, user: discord.User, message: str)
         )
 
 
+@client.tree.command(name="announce", description="Post an announcement anonymously")
+@app_commands.describe(
+    channel="Target channel",
+    title="Announcement title",
+    message="Announcement body",
+    ping_everyone="Ping @everyone?",
+)
+@app_commands.default_permissions(manage_messages=True)
+async def announce(
+    interaction: discord.Interaction,
+    channel: discord.TextChannel,
+    title: str,
+    message: str,
+    ping_everyone: bool = False,
+):
+    embed = discord.Embed(
+        title=title,
+        description=message,
+        color=discord.Color.gold(),
+        timestamp=discord.utils.utcnow(),
+    )
+    allowed = discord.AllowedMentions(everyone=ping_everyone)
+    content = "@everyone" if ping_everyone else None
+    await channel.send(content=content, embed=embed, allowed_mentions=allowed)
+    await interaction.response.send_message(
+        f"Announcement posted in {channel.mention}.", ephemeral=True
+    )
+
+
 @client.tree.command(name="ban", description="DM a user the reason and ban them")
 @app_commands.describe(user="Member to ban", reason="Ban reason")
 @app_commands.default_permissions(ban_members=True)
@@ -185,52 +288,6 @@ async def ban(
     )
 
 
-@client.tree.command(name="embed", description="Send an anonymous embed message")
-@app_commands.describe(
-    title="Embed title",
-    description="Embed message",
-    color="Hex color (e.g. #5865F2)",
-    image_url="Optional image URL",
-    footer="Optional footer text",
-)
-@app_commands.default_permissions(manage_messages=True)
-async def embed_cmd(
-    interaction: discord.Interaction,
-    title: str,
-    description: str,
-    color: str = "#5865F2",
-    image_url: Optional[str] = None,
-    footer: Optional[str] = None,
-):
-    if interaction.channel is None or not isinstance(
-        interaction.channel, discord.abc.Messageable
-    ):
-        return
-
-    raw_color = color.strip()
-    if re.fullmatch(r"#[0-9A-Fa-f]{6}", raw_color):
-        embed_color = discord.Color(int(raw_color[1:], 16))
-    else:
-        embed_color = discord.Color.blurple()
-
-    embed = discord.Embed(
-        title=title,
-        description=description,
-        color=embed_color,
-    )
-
-    if image_url and image_url.strip().startswith(("https://", "http://")):
-        embed.set_image(url=image_url.strip())
-
-    if footer and footer.strip():
-        embed.set_footer(text=footer.strip())
-
-    await interaction.channel.send(embed=embed)
-    await interaction.response.send_message(
-        "Embed sent anonymously.", ephemeral=True
-    )
-
-
 @client.tree.command(
     name="ticket-panel", description="Post the support ticket panel in this channel"
 )
@@ -247,6 +304,27 @@ async def ticket_panel(interaction: discord.Interaction):
     )
     await interaction.channel.send(embed=embed, view=TicketPanelView())
     await interaction.response.send_message("Ticket panel posted.", ephemeral=True)
+
+
+@client.tree.command(
+    name="embed-panel", description="Open a customizable embed builder panel"
+)
+@app_commands.default_permissions(manage_messages=True)
+async def embed_panel(interaction: discord.Interaction):
+    if interaction.channel is None or not isinstance(
+        interaction.channel, discord.abc.Messageable
+    ):
+        return
+    embed = discord.Embed(
+        title="Custom Embed Builder",
+        description="Click **Build Embed** to customize the title, description, color, image, and footer.",
+        color=discord.Color.blurple(),
+    )
+    await interaction.response.send_message(
+        embed=embed,
+        view=EmbedBuilderButtonView(interaction.channel),
+        ephemeral=True,
+    )
 
 
 if not TOKEN:
